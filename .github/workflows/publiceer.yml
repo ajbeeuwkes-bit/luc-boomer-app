@@ -1,0 +1,49 @@
+name: Nieuws ophalen en app publiceren
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4-21/2 * * *'   # elke twee uur overdag (tijden in UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publiceer:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip uitpakken als die is geupload
+        run: |
+          if [ -f Lucs-Boomer-App.zip ]; then
+            unzip -o Lucs-Boomer-App.zip -x '.github/*'
+            rm Lucs-Boomer-App.zip
+            sed -i 's/\.rider:nth-of-type(2){/.rider:nth-of-type(5){/; s/\.rider:nth-of-type(3){/.rider:nth-of-type(6){/' index.html
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "App uitgepakt uit zip"
+            git push
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Voetbalnieuws ophalen
+        run: node nieuws.mjs || echo "Nieuws ophalen mislukt, de app gebruikt dan data.json"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deploy
+        uses: actions/deploy-pages@v4
