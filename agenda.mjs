@@ -1,8 +1,8 @@
 // Ververst de films in LUX en de nieuwe tentoonstellingen in data.json.
 // Draait op maandag en donderdag via .github/workflows/agenda.yml.
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
-const LUX = 'https://www.lux-nijmegen.nl', MUS = 'https://www.museum.nl/nl/';
+const FILM = 'https://www.filmvandaag.nl', MUS = 'https://www.museum.nl/nl/';
 const MUSEA = ['valkhof-museum', 'museum-arnhem', 'rijksmuseum-amsterdam', 'stedelijk-museum-amsterdam', 'van-gogh-museum',
   'kroller-muller-museum', 'kunstmuseum-den-haag', 'mauritshuis', 'museum-boijmans-van-beuningen', 'centraal-museum',
   'groninger-museum', 'van-abbemuseum', 'singer-laren', 'fries-museum', 'nederlands-fotomuseum', 'kunsthal-rotterdam',
@@ -24,34 +24,27 @@ async function haal(u) {
 }
 
 async function films() {
-  const start = await haal(LUX + '/');
-  const slugs = [...new Set([...start.matchAll(/\/programma\/([a-z0-9-]+)/g)].map(m => m[1]))];
-  const eerste = !existsSync('gezien.json');
-  const gezien = eerste ? {} : JSON.parse(readFileSync('gezien.json', 'utf8'));
-  const net = ['dune-part-three', 'everybody-digs-bill-evans', 'tristan-forever', 'dikkie-dik-3-dikkie-dik-krijgt-bezoek'];
+  // LUX zelf weigert automatische bezoekers, FilmVandaag heeft hetzelfde programma.
+  const lijst = await haal(FILM + '/filmladder/186-lux-nijmegen');
+  const slugs = [...new Set([...lijst.matchAll(/\/film\/(\d+-[a-z0-9-]+)/g)].map(m => m[1]))].slice(0, 70);
+  const MND = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
   const uit = [];
   for (const s of slugs) try {
-    const t = await haal(`${LUX}/programma/${s}/`);
-    const g = [...t.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
-      .flatMap(m => { try { return JSON.parse(m[1])['@graph'] || []; } catch { return []; } });
-    const film = g.find(x => x['@type'] === 'Movie');
-    const data = g.filter(x => x['@type'] === 'ScreeningEvent' && x.startDate).map(x => x.startDate.slice(0, 10)).filter(d => d >= vandaag).sort();
-    if (!film || !data.length) continue;
-    // LUX toont alleen komende voorstellingen, dus onthoud de eerste speeldag die we zagen.
-    if (!gezien[s]) gezien[s] = eerste && data[0] <= '2026-12-25' && !net.includes(s) ? '2026-12-17' : data[0];
-    if (/english|quiz|cinekid|cursus/i.test(s + film.name) || gezien[s] > plus(vandaag, 6)) continue;
-    const regie = (film.director || []).map(d => ent(d.name)).slice(0, 2).join(' en ');
-    const voor = s.startsWith('voorpremiere');
-    uit.push({ titel: ent(film.name), sinds: gezien[s],
-      info: [regie && 'Regie: ' + regie, (voor ? 'Voorpremière op ' + mooi(data[0]) : gezien[s] <= '2026-12-17' ? 'Nu te zien' : (gezien[s] > vandaag ? 'Vanaf ' : 'Sinds ') + mooi(gezien[s]))].filter(Boolean).join('. ') + '.' });
-  } catch (e) { console.log('LUX', s, e.message); }
+    const t = await haal(FILM + '/film/' + s);
+    const film = [...t.matchAll(/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)]
+      .flatMap(m => { try { return JSON.parse(m[1]); } catch { return []; } }).find(x => x['@type'] === 'Movie');
+    const r = t.replace(/<[^>]+>/g, ' ').match(/Bioscoop:\s*(\d{1,2}) ([a-z]+) (\d{4})/);
+    if (!film || !r || !MND.includes(r[2])) continue;
+    const sinds = r[3] + '-' + String(MND.indexOf(r[2]) + 1).padStart(2, '0') + '-' + r[1].padStart(2, '0');
+    if (sinds < plus(vandaag, -60) || sinds > plus(vandaag, 30)) continue; // geen klassiekers
+    const genre = ent([film.genre].flat()[0] || 'film'), regie = [film.director].flat().filter(Boolean).map(d => ent(d.name)).slice(0, 2).join(' en ');
+    uit.push({ sinds, titel: ent(film.name), info: genre[0].toUpperCase() + genre.slice(1) + (regie ? ' van ' + regie : '') + (sinds > plus(vandaag, 6) ? ', voorpremière' : '') });
+  } catch (e) { console.log('film', s, e.message); }
   uit.sort((a, b) => b.sinds.localeCompare(a.sinds));
-  const kies = uit.filter((f, i) => uit.findIndex(x => x.titel === f.titel) === i).slice(0, 6).map(({ sinds, ...f }) => f);
-  console.log('films gevonden', uit.length, kies);
-  if (kies.length < 3) return null;
-  writeFileSync('gezien.json', JSON.stringify(gezien, null, 1) + '\n');
+  console.log('films gevonden', uit.length, uit.slice(0, 6));
+  if (uit.length < 3) return null;
   const wd = (new Date(vandaag + 'T12:00:00Z').getUTCDay() + 3) % 7; // dagen sinds donderdag
-  return { week: 'Week van ' + mooi(plus(vandaag, -wd)), films: kies };
+  return { week: 'Week van ' + mooi(plus(vandaag, -wd)), films: uit.slice(0, 6).map(({ sinds, ...f }) => f) };
 }
 
 async function musea() {
@@ -69,6 +62,7 @@ async function musea() {
       let titel = v('name'); if (titel === titel.toUpperCase()) titel = titel[0] + titel.slice(1).toLowerCase();
       const meta = (x.match(/<meta[^>]*name="description"[^>]*>/) || [''])[0];
       let info = ent((meta.match(/content="([^"]*)"/) || [])[1]);
+      if (!info || /museumkaart/i.test(info)) info = v('description').replace(/(\\[nrt"]|\s)+/g, ' ');
       if (/kinder|voor kids/i.test(titel + info)) continue;
       info = (info.match(/^.{25,170}?[.!?](?=\s|$)/) || [info.length > 170 ? info.slice(0, 165).replace(/\s\S*$/, '') + '…' : info])[0];
       const museum = ent((l.match(/"organizer"[\s\S]*?"name"\s*:\s*"([^"]*)"/) || [])[1]);
@@ -76,13 +70,13 @@ async function musea() {
     } catch (e) { console.log('museum', p, e.message); }
   } catch (e) { console.log('museum', m, e.message); }
   uit.sort((a, b) => b.van.localeCompare(a.van));
-  const kies = uit.filter((f, i) => uit.findIndex(x => x.museum === f.museum) === i).slice(0, 3);
+  const kies = uit.filter((f, i) => uit.findIndex(x => x.museum === f.museum) === i || f.stad === 'Nijmegen').slice(0, 4);
   console.log('tentoonstellingen gevonden', uit.length, kies);
   return kies.length ? kies.map(({ van, ...f }) => f) : null;
 }
 
 const data = JSON.parse(readFileSync('data.json', 'utf8'));
-const f = await films().catch(e => (console.log('LUX mislukt', e.message), null));
+const f = await films().catch(e => (console.log('films mislukt', e.message), null));
 const m = await musea().catch(e => (console.log('musea mislukt', e.message), null));
 if (f) data.lux = f;
 if (m) data.musea = m;
